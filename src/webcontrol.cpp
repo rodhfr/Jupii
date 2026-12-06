@@ -396,10 +396,15 @@ void WebControl::resetToken() {
     emit changed();
 }
 
+static bool webControlEnabled() {
+    return qEnvironmentVariableIsSet("JUPII_HEADLESS") ||
+           Settings::instance()->getWebControlEnabled();
+}
+
 void WebControl::restart() {
     m_server.close();
     m_error.clear();
-    if (Settings::instance()->getWebControlEnabled() &&
+    if (webControlEnabled() &&
         !m_server.listen(QHostAddress::AnyIPv4, 9093))
         m_error = tr("Cannot start web control on port 9093. Check if another app is using it.");
     emit changed();
@@ -407,7 +412,7 @@ void WebControl::restart() {
 
 QStringList WebControl::urls() const {
     QStringList urls;
-    if (!Settings::instance()->getWebControlEnabled() || !m_error.isEmpty()) return urls;
+    if (!webControlEnabled() || !m_error.isEmpty()) return urls;
     for (const auto &address : QNetworkInterface::allAddresses()) {
         if (address.protocol() == QAbstractSocket::IPv4Protocol && !address.isLoopback())
             urls << QStringLiteral("http://%1:9093/#%2").arg(

@@ -117,8 +117,9 @@ static void exitProgram(int status = 0) {
 #ifdef USE_DESKTOP
 static void restartProgram() {
     Settings::instance()->sync();
-    if (qEnvironmentVariableIsSet("INVOCATION_ID") &&
-        qEnvironmentVariableIsSet("SYSTEMD_EXEC_PID")) {
+    if (qEnvironmentVariableIsSet("JUPII_HEADLESS") ||
+        (qEnvironmentVariableIsSet("INVOCATION_ID") &&
+         qEnvironmentVariableIsSet("SYSTEMD_EXEC_PID"))) {
         // The service uses Restart=on-failure.
         QCoreApplication::exit(75);
         return;
@@ -419,7 +420,12 @@ int main(int argc, char** argv) {
     utils->setQmlRootItem(view->rootObject());
     const auto exitStatus = QGuiApplication::exec();
 #else
-    engine->load(QUrl{QStringLiteral("qrc:/qml/main.qml")});
+    if (qEnvironmentVariableIsSet("JUPII_HEADLESS")) {
+        app.setQuitOnLastWindowClosed(false);
+        conn->update();
+    } else {
+        engine->load(QUrl{QStringLiteral("qrc:/qml/main.qml")});
+    }
     const auto exitStatus = QGuiApplication::exec();
 #endif
     fcloseall();

@@ -1,0 +1,9 @@
+[Unit]
+Description=Servidor Jupii sem janela
+
+[Service]
+ExecStart=/usr/bin/flatpak run --user --env=QT_QPA_PLATFORM=offscreen --env=JUPII_HEADLESS=1 net.mkiol.Jupii//stable
+# Flatpak moves the app to its own scope. Stop the instance for this service.
+ExecStop=/bin/sh -c '/usr/bin/flatpak ps --columns=instance,pid | while read -r instance pid; do if [ "$$pid" = "$$MAINPID" ]; then exec /usr/bin/flatpak kill "$$instance"; fi; done'
+Restart=on-failure
+RestartSec=2
