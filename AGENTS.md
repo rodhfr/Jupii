@@ -33,3 +33,20 @@ flatpak run org.flatpak.Builder --user --install --force-clean --ccache --jobs=2
 
 Se necessário, instale antes as ferramentas com
 `flatpak install --user flathub org.flatpak.Builder org.kde.Sdk//5.15-25.08`.
+
+# Sincronizar a estação e o servidor remoto
+
+Depois de implementar uma funcionalidade, concluir os testes e instalar o
+Flatpak local, faça commit e push das alterações atuais a partir desta estação.
+Em seguida, mantenha a segunda instância na mesma versão: conecte-se por SSH a
+`rodhfr@192.168.1.110`, entre em `/home/rodhfr/Jupii`, execute
+`git pull --ff-only` na mesma branch publicada, repita a atualização das versões
+fixadas e o build/instalação do Flatpak nesse host e reinicie o serviço de
+usuário com `systemctl --user restart jupii.service`.
+
+Não reinicie o servidor remoto antes de o build/instalação terminar com sucesso.
+Depois do restart, confirme que `jupii.service` está ativo e confira a versão do
+Flatpak nos dois hosts. Preserve configurações e fila também no servidor remoto;
+nunca use `--delete-data`. Se SSH, pull, build, restart ou a verificação da
+versão falhar, informe o impedimento e não declare as duas instâncias
+sincronizadas.

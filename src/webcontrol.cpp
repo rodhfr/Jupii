@@ -13,10 +13,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkInterface>
+#include <QHash>
+#include <QSet>
 #include <QUrlQuery>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 #include <qhttprequest.h>
 #include <qhttpresponse.h>
 #include <libupnpp/control/description.hxx>
@@ -435,6 +438,17 @@ static QString trashableVideo(const PlaylistItem &item, const QString &folder) {
     return path;
 }
 
+static bool isMoeSeasonName(const QString &name) {
+    static const QRegularExpression namePattern{
+        QStringLiteral("\\Amoeseason-[a-f0-9]{20}-[0-9]+\\.[A-Za-z0-9]+\\z")};
+    return namePattern.match(name).hasMatch() &&
+        ContentServer::getContentTypeByExtension(name) == ContentServer::Type::Type_Video;
+}
+
+static bool isMoeSeasonFile(const QFileInfo &file) {
+    return file.isFile() && !file.isSymLink() && isMoeSeasonName(file.fileName());
+}
+
 void WebControl::request(QHttpRequest *req, QHttpResponse *resp) {
     auto send = [resp](int status, const QByteArray &body, const QString &type = "application/json; charset=utf-8", bool flush = false) {
         resp->setHeader("Content-Type", type);
@@ -548,6 +562,110 @@ void WebControl::request(QHttpRequest *req, QHttpResponse *resp) {
     }
     const QUrlQuery query{req->url()};
     const auto value = query.queryItemValue("value", QUrl::FullyDecoded);
+    if (path == "/api/moeseason-ensure-retention") {
+        const auto folder = Settings::instance()->getWatchedVideoFolder();
+        if (folder.isEmpty() || !QFileInfo{folder}.isDir())
+            return send(409, R"({"error":"Configure a pasta de vídeos monitorada no Jupii."})");
+        if (playlist->isBusy() || playlist->isRefreshing())
+            return send(409, R"({"error":"Aguarde a atualização da fila."})");
+
+        bool limitValid = false;
+        const auto limit = query.queryItemValue("limit", QUrl::FullyDecoded).toLongLong(&limitValid);
+        const auto filesDocument = QJsonDocument::fromJson(query.queryItemValue("files", QUrl::FullyDecoded).toUtf8());
+        const auto filesArray = filesDocument.array();
+        constexpr qint64 maxLimit = 3;
+        if (!limitValid || limit <= 0 || limit > maxLimit || !filesDocument.isArray() || filesArray.size() > 512)
+            return send(400, R"({"error":"Parâmetros de armazenamento inválidos."})");
+
+        QHash<QString, qint64> requestedFiles;
+        for (const auto &entry : filesArray) {
+            const auto object = entry.toObject();
+            const auto name = object.value("name").toString();
+            if (!isMoeSeasonName(name) || requestedFiles.contains(name))
+                return send(400, R"({"error":"Arquivo MoeSeason inválido."})");
+            requestedFiles.insert(name, 1);
+        }
+
+        QHash<QString, QString> queueIds;
+        QString activeId;
+        for (int index = 0; index < playlist->rowCount(); ++index) {
+            const auto *item = qobject_cast<PlaylistItem *>(playlist->readRow(index));
+            if (!item || item->itemType() != ContentServer::ItemType_LocalFile) continue;
+            const auto name = QFileInfo{item->path()}.fileName();
+            if (!isMoeSeasonFile(QFileInfo{item->path()})) continue;
+            queueIds.insert(name, item->id());
+            if (item->active()) activeId = item->id();
+        }
+        qint64 requestedCount = 0;
+        for (auto it = requestedFiles.cbegin(); it != requestedFiles.cend(); ++it) {
+            if (queueIds.value(it.key()).isEmpty()) requestedCount++;
+        }
+        if (requestedCount > limit)
+            return send(409, R"({"error":"O lote excede o limite de três arquivos do Jupii."})");
+
+        struct ManagedFile {
+            QString name;
+            QString path;
+            QString queueId;
+            qint64 size;
+            qint64 modified;
+        };
+        QList<ManagedFile> managed;
+        qint64 currentCount = 0;
+        const auto entries = QDir{folder}.entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name);
+        for (const auto &file : entries) {
+            if (!isMoeSeasonFile(file)) continue;
+            currentCount++;
+            managed.push_back({file.fileName(), file.absoluteFilePath(), queueIds.value(file.fileName()), file.size(),
+                               file.lastModified().toMSecsSinceEpoch()});
+        }
+        const auto beforeCount = currentCount;
+        QJsonArray deleted;
+        auto deleteFile = [&](const ManagedFile &file) {
+            if (!file.queueId.isEmpty() && file.queueId != activeId && !playlist->remove(file.queueId))
+                return false;
+            if (!QFile::remove(file.path)) return false;
+            deleted.append(QJsonObject{{"name", file.name}, {"size", file.size}});
+            currentCount = std::max<qint64>(0, currentCount - 1);
+            return true;
+        };
+
+        QSet<QString> protectedNames;
+        for (auto it = requestedFiles.cbegin(); it != requestedFiles.cend(); ++it) {
+            const auto queueId = queueIds.value(it.key());
+            if (!queueId.isEmpty()) {
+                protectedNames.insert(it.key());
+                continue;
+            }
+            const auto existing = std::find_if(managed.cbegin(), managed.cend(), [&](const auto &file) {
+                return file.name == it.key();
+            });
+            if (existing != managed.cend() && !deleteFile(*existing))
+                return send(409, R"({"error":"Não foi possível substituir um arquivo antigo do MoeSeason."})");
+        }
+
+        QList<ManagedFile> candidates;
+        for (const auto &file : managed) {
+            if (!protectedNames.contains(file.name) && requestedFiles.value(file.name, 0) == 0)
+                candidates.push_back(file);
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const auto &left, const auto &right) {
+            return std::tie(left.modified, left.name) < std::tie(right.modified, right.name);
+        });
+        while (currentCount > limit - requestedCount && !candidates.isEmpty()) {
+            const auto candidate = candidates.takeFirst();
+            if (candidate.queueId == activeId) continue;
+            if (!deleteFile(candidate))
+                return send(409, R"({"error":"Não foi possível remover um arquivo antigo do MoeSeason."})");
+        }
+        if (currentCount > limit - requestedCount)
+            return send(409, R"({"error":"Não há espaço suficiente sem remover o episódio em reprodução."})");
+
+        return send(200, QJsonDocument{QJsonObject{
+            {"ok", true}, {"limit", limit}, {"beforeCount", beforeCount},
+            {"requiredCount", requestedCount}, {"afterCount", currentCount}, {"deleted", deleted},
+        }}.toJson(QJsonDocument::Compact));
+    }
     if (path == "/api/youtube") {
         const auto url = youtubeVideo(value);
         if (url.isEmpty())
