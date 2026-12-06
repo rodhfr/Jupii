@@ -86,12 +86,9 @@ with a browser `Origin` must match the Jupii host and port.
    `position` and `duration` to update the client. Jupii advances through its
    queue according to the configured play mode and renderer support.
 
-MoeSeason also calls `POST /api/moeseason-ensure-retention` before uploading a
-batch. It sends a `limit` count and a JSON-encoded `files` query value with the
-generated filename for each episode. Jupii removes the oldest `moeseason-*`
-videos from the watched folder until at most five remain, while preserving
-the active item. This endpoint never removes unrelated videos and permanently
-deletes eligible files.
+Jupii checks its watched folder once a day and permanently removes
+`moeseason-*` videos older than 24 hours, preserving the active item. It
+also checks shortly after startup.
 
 A client can stream an episode using curl. The shell variable
 `JUPII_AUTHORIZATION` holds the complete Authorization header.
