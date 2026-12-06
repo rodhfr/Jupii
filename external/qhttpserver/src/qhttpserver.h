@@ -34,7 +34,7 @@
 #include <QHostAddress>
 
 /// Maps status codes to string reason phrases
-extern QHash<int, QString> STATUS_CODES;
+extern const QHash<int, QString> STATUS_CODES;
 
 /// The QHttpServer class forms the basis of the %QHttpServer
 /// project. It is a fast, non-blocking HTTP server.

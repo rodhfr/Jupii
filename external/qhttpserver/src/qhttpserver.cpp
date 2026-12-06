@@ -29,12 +29,8 @@
 
 #include "qhttpconnection.h"
 
-QHash<int, QString> STATUS_CODES;
-
-QHttpServer::QHttpServer(QObject *parent) : QObject(parent), m_tcpServer(0)
-{
-#define STATUS_CODE(num, reason) STATUS_CODES.insert(num, reason);
-    // {{{
+const QHash<int, QString> STATUS_CODES = {
+#define STATUS_CODE(num, reason) {num, QStringLiteral(reason)},
     STATUS_CODE(100, "Continue")
     STATUS_CODE(101, "Switching Protocols")
     STATUS_CODE(102, "Processing") // RFC 2518) obsoleted by RFC 4918
@@ -87,7 +83,11 @@ QHttpServer::QHttpServer(QObject *parent) : QObject(parent), m_tcpServer(0)
     STATUS_CODE(507, "Insufficient Storage")    // RFC 4918
     STATUS_CODE(509, "Bandwidth Limit Exceeded")
     STATUS_CODE(510, "Not Extended") // RFC 2774
-    // }}}
+#undef STATUS_CODE
+};
+
+QHttpServer::QHttpServer(QObject *parent) : QObject(parent), m_tcpServer(0)
+{
 }
 
 QHttpServer::~QHttpServer()
