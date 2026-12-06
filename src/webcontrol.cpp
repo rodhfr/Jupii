@@ -573,7 +573,7 @@ void WebControl::request(QHttpRequest *req, QHttpResponse *resp) {
         const auto limit = query.queryItemValue("limit", QUrl::FullyDecoded).toLongLong(&limitValid);
         const auto filesDocument = QJsonDocument::fromJson(query.queryItemValue("files", QUrl::FullyDecoded).toUtf8());
         const auto filesArray = filesDocument.array();
-        constexpr qint64 maxLimit = 3;
+        constexpr qint64 maxLimit = 5;
         if (!limitValid || limit <= 0 || limit > maxLimit || !filesDocument.isArray() || filesArray.size() > 512)
             return send(400, R"({"error":"Parâmetros de armazenamento inválidos."})");
 
@@ -601,7 +601,7 @@ void WebControl::request(QHttpRequest *req, QHttpResponse *resp) {
             if (queueIds.value(it.key()).isEmpty()) requestedCount++;
         }
         if (requestedCount > limit)
-            return send(409, R"({"error":"O lote excede o limite de três arquivos do Jupii."})");
+            return send(409, R"({"error":"O lote excede o limite de cinco arquivos do Jupii."})");
 
         struct ManagedFile {
             QString name;

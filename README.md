@@ -89,7 +89,7 @@ with a browser `Origin` must match the Jupii host and port.
 MoeSeason also calls `POST /api/moeseason-ensure-retention` before uploading a
 batch. It sends a `limit` count and a JSON-encoded `files` query value with the
 generated filename for each episode. Jupii removes the oldest `moeseason-*`
-videos from the watched folder until at most three remain, while preserving
+videos from the watched folder until at most five remain, while preserving
 the active item. This endpoint never removes unrelated videos and permanently
 deletes eligible files.
 
