@@ -11,6 +11,7 @@
 
 #include <QDataStream>
 #include <QDebug>
+#include <QCollator>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -299,6 +300,17 @@ PlaylistModel::PlaylistModel(QObject *parent)
     auto *cs = ContentServer::instance();
 
     m_playMode = s->getPlayMode();
+
+    m_videoFolderTimer.setInterval(5000);
+    connect(&m_videoFolderTimer, &QTimer::timeout, this,
+            [this] { scanVideoFolder(); });
+    connect(s, &Settings::watchedVideoFolderChanged, this, [this, s] {
+        m_videoFolderScanner = VideoFolderScanner{};
+        m_videoFolderTimer.stop();
+        if (!s->getWatchedVideoFolder().isEmpty()) m_videoFolderTimer.start();
+        scanVideoFolder();
+    });
+    if (!s->getWatchedVideoFolder().isEmpty()) m_videoFolderTimer.start();
 
     connect(av.get(), &AVTransport::currentURIChanged, this,
             &PlaylistModel::onAvCurrentURIChanged, Qt::QueuedConnection);
@@ -810,6 +822,27 @@ bool PlaylistModel::isLive() const {
     if (ai == nullptr) return false;
 
     return ai->live();
+}
+
+bool PlaylistModel::rescanVideoFolder() {
+    return scanVideoFolder(true);
+}
+
+bool PlaylistModel::scanVideoFolder(bool manual) {
+    const auto folder = Settings::instance()->getWatchedVideoFolder();
+    if (folder.isEmpty() || isBusy() || isRefreshing() ||
+        !Directory::instance()->getInited()) return false;
+
+    QStringList filters;
+    for (const auto &ext : ContentServer::extensionsForType(ContentServer::Type::Type_Video))
+        filters << QStringLiteral("*.%1").arg(ext);
+
+    QList<QUrl> added;
+    for (const auto &url : m_videoFolderScanner.scan(folder, filters, manual)) {
+        if (!pathExists(url.toLocalFile()) && !urlExists(url)) added << url;
+    }
+    if (!added.isEmpty()) addItems(added);
+    return true;
 }
 
 void PlaylistModel::addItemPaths(const QStringList &paths,
@@ -1330,6 +1363,16 @@ PlaylistItem *PlaylistModel::makeItem(const QUrl &id) {
         type = meta->type;
     }
 
+    if (name.isEmpty() && meta->itemType == ContentServer::ItemType_LocalFile &&
+        meta->type == ContentServer::Type::Type_Video) {
+        const auto folder = Settings::instance()->getWatchedVideoFolder();
+        if (!folder.isEmpty()) {
+            auto root = QDir{folder}.absolutePath();
+            if (!root.endsWith('/')) root += '/';
+            if (QDir::cleanPath(meta->path).startsWith(root)) name = meta->filename;
+        }
+    }
+
     if (name.isEmpty()) {
         name = ContentServer::bestName(*meta);
         if (meta->flagSet(
@@ -1662,41 +1705,47 @@ bool PlaylistModel::remove(const QString &id) {
     return removeIndex(indexFromId(id));
 }
 
+void PlaylistModel::sortAlphabetically() {
+    auto sorted = m_list;
+    QCollator collator{QLocale{QLocale::Portuguese, QLocale::Brazil}};
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    collator.setNumericMode(true);
+    std::stable_sort(sorted.begin(), sorted.end(), [&collator](const ListItem *a, const ListItem *b) {
+        return collator.compare(static_cast<const PlaylistItem *>(a)->name(),
+                                static_cast<const PlaylistItem *>(b)->name()) < 0;
+    });
+    bool moved = false;
+    for (int i = 0; i < sorted.size(); ++i) {
+        const auto from = m_list.indexOf(sorted.at(i));
+        if (from == i) continue;
+        moveRow(from, i);
+        if (m_activeItemIndex == from) setActiveItemIndex(i);
+        else if (m_activeItemIndex >= i && m_activeItemIndex < from)
+            setActiveItemIndex(m_activeItemIndex + 1);
+        moved = true;
+    }
+    if (moved) {
+        emit itemMoved();
+        save();
+    }
+}
+
 void PlaylistModel::moveItemBackByIndex(int index) {
-    if (index < 1) {
-        return;
-    }
-
-    moveRowBack(index);
-
-    if (m_activeItemIndex == index) {
-        setActiveItemIndex(m_activeItemIndex - 1);
-        emit itemMoved();
-    } else if (m_activeItemIndex == index - 1) {
-        setActiveItemIndex(m_activeItemIndex + 1);
-        emit itemMoved();
-    }
-
-    // saving last play queue
-    save();
+    moveItemByIndex(index, index - 1);
 }
 
 void PlaylistModel::moveItemForwardByIndex(int index) {
-    if (index >= m_list.size() - 1) {
+    moveItemByIndex(index, index + 1);
+}
+
+void PlaylistModel::moveItemByIndex(int from, int to) {
+    if (from < 0 || from >= m_list.size() || to < 0 || to >= m_list.size() || from == to)
         return;
-    }
 
-    moveRowForward(index);
-
-    if (m_activeItemIndex == index) {
-        setActiveItemIndex(m_activeItemIndex + 1);
-        emit itemMoved();
-    } else if (m_activeItemIndex == index + 1) {
-        setActiveItemIndex(m_activeItemIndex - 1);
-        emit itemMoved();
-    }
-
-    // saving last play queue
+    auto *active = m_activeItemIndex >= 0 ? m_list.at(m_activeItemIndex) : nullptr;
+    moveRow(from, to);
+    setActiveItemIndex(m_list.indexOf(active));
+    emit itemMoved();
     save();
 }
 

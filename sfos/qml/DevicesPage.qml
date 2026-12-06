@@ -32,6 +32,7 @@ Page {
     }
 
     function disconnectDevice() {
+        settings.lastRenderer = ""
         rc.deInit()
         av.deInit()
     }

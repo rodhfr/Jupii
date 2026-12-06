@@ -13,6 +13,7 @@
 #include <QString>
 #include <QTimer>
 #include <QUrl>
+#include <atomic>
 #include <cstdint>
 
 #include "contentserver.h"
@@ -136,6 +137,9 @@ class AVTransport : public Service {
     Q_INVOKABLE void next();
     Q_INVOKABLE void previous();
     Q_INVOKABLE void seek(int value);
+    bool isLgRenderer() const;
+    int subtitleSelection(const QString &id) const;
+    bool changeSubtitle(const QString &id, int subtitle);
     Q_INVOKABLE void setLocalContent(const QString &cid, const QString &nid);
     Q_INVOKABLE void asyncUpdate(int initDelay = 0, int postDelay = 500);
     Q_INVOKABLE void setPlayMode(int value);
@@ -200,6 +204,10 @@ class AVTransport : public Service {
     void controlableChanged();
     void nextURISupportedChanged();
     void trackEnded();
+    void preparingCompatiblePlayback(const QString &id);
+    void playbackPreparationProgress(const QString &id, int progress);
+    void playbackPreparationFinished(const QString &id, bool succeeded);
+    void subtitleChangeFinished(const QString &status);
 
    private slots:
     void timerEvent();
@@ -232,6 +240,14 @@ class AVTransport : public Service {
     QString m_streamTitle;
     QUrl m_streamId;
 
+    std::atomic<unsigned> m_contentRequest{0};
+    std::atomic<unsigned> m_pendingCurrentRequests{0};
+    bool m_lgRenderer = false;
+    std::atomic<bool> m_switchingSubtitle{false};
+    QHash<QString, int> m_subtitleSelections;
+    QString m_pausedUri;
+    int m_pausedPosition = 0;
+    QHash<QString, ContentServer::PlaybackCopyPtr> m_playbackCopies;
     QString m_currentURI;
     QString m_nextURI;
     bool m_nextURISupported = true;

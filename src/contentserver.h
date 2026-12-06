@@ -24,6 +24,7 @@
 #include <QTime>
 #include <QUrl>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -57,6 +58,8 @@ namespace MP4 {
 class File;
 }
 }  // namespace TagLib
+
+class QTemporaryDir;
 
 class ContentServerWorker;
 
@@ -303,8 +306,26 @@ class ContentServer : public QThread, public Singleton<ContentServer> {
 
     ContentServer(QObject *parent = nullptr);
     void registerExternalConnections() const;
+    enum SubtitleSelection { AutomaticSubtitle = -1, NoSubtitle = -2 };
+    struct PlaybackCopy {
+        int subtitle;
+        QString id;
+        QString path;
+        qint64 sourceSize;
+        QDateTime sourceModified;
+        std::shared_ptr<QTemporaryDir> directory;
+    };
+    using PlaybackCopyPtr = std::shared_ptr<const PlaybackCopy>;
+    bool prepareLgPlayback(const QString &id, PlaybackCopyPtr &copy,
+                            const std::function<bool()> &canceled,
+                            const std::function<void()> &preparing,
+                           int subtitle = AutomaticSubtitle,
+                           const std::function<void(int)> &progress = {});
+    PlaybackCopyPtr playbackCopyForUrl(const QUrl &url, const QString &id,
+                                       bool &requested);
     bool getContentUrl(const QString &id, QUrl &url, QString &meta,
-                       const QString &cUrl = {});
+                       const QString &cUrl = {},
+                       const PlaybackCopyPtr &copy = {});
     Q_INVOKABLE QStringList getExtensions(int type) const;
     Q_INVOKABLE QString idFromUrl(const QUrl &url) const;
     Q_INVOKABLE QString pathFromUrl(const QUrl &url) const;
@@ -449,6 +470,8 @@ class ContentServer : public QThread, public Singleton<ContentServer> {
     QSet<QUrl> m_streamRecordable;         // id => stream recordable
     QString m_pulseStreamName;
     QMutex m_metaCacheMutex;
+    QMutex m_playbackCopiesMutex;
+    QHash<QString, std::weak_ptr<const PlaybackCopy>> m_playbackCopies;
     std::optional<Downloader> m_cacheDownloader;
     QString m_cacheProgressString;
     bool m_caching = false;

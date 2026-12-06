@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.19)
+project(video_folder_test LANGUAGES CXX)
+
+find_package(Qt5 REQUIRED COMPONENTS Core)
+enable_testing()
+add_executable(video_folder_test scanner_test.cpp)
+target_include_directories(video_folder_test PRIVATE ../../src)
+target_link_libraries(video_folder_test Qt5::Core)
+target_compile_features(video_folder_test PRIVATE cxx_std_17)
+add_test(NAME video_folder_test COMMAND video_folder_test)

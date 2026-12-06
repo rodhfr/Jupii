@@ -271,6 +271,9 @@ set(jupii_lib_sources
     ${sources_dir}/playlistfilemodel.h
     ${sources_dir}/playlistmodel.cpp
     ${sources_dir}/playlistmodel.h
+    ${sources_dir}/videofolderscanner.h
+    ${sources_dir}/webcontrol.h
+    ${sources_dir}/webcontrol.cpp
     ${sources_dir}/playlistparser.cpp
     ${sources_dir}/playlistparser.h
     ${sources_dir}/recmodel.cpp

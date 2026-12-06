@@ -63,8 +63,8 @@ modules:
       - -Ddefault_library=static
     sources:
       - type: archive
-        url: https://www.lesbonscomptes.com/upmpdcli/downloads/libnpupnp-6.2.1.tar.gz
-        sha256: 1cc1222512d480826d2923cc7b98b7361183a2add8c6b646a7fa32c2f34b32b3
+        url: https://www.lesbonscomptes.com/upmpdcli/downloads/libnpupnp-6.2.3.tar.gz
+        sha256: 563d2a9e4afe603717343dc4667c0b89c6a017008ac6b52262da17a1e4f6bb96
 
   - name: upnpp
     buildsystem: meson
@@ -117,12 +117,15 @@ modules:
       - --disable-autodetect
       - --disable-doc
       - --disable-programs
+      - --enable-ffmpeg
+      - --enable-ffprobe
       - --disable-everything
       - --disable-static
       - --enable-shared
       - --enable-nonfree
       - --enable-gpl
       - --enable-protocol=file
+      - --enable-protocol=pipe
       - --enable-filter=vflip
       - --enable-filter=hflip
       - --enable-filter=scale
@@ -140,11 +143,13 @@ modules:
       - --enable-filter=aformat
       - --enable-encoder=libx264
       - --enable-encoder=aac
+      - --enable-encoder=libvpx_vp9
       - --enable-encoder=h264_v4l2m2m
       - --enable-encoder=libmp3lame
       - --enable-encoder=mjpeg
       - --enable-encoder=h264_nvenc
       - --enable-decoder=h264
+      - --enable-decoder=vp9
       - --enable-decoder=rawvideo
       - --enable-decoder=pcm_u8
       - --enable-decoder=pcm_u32le
@@ -167,6 +172,12 @@ modules:
       - --enable-decoder=aac
       - --enable-decoder=aac_fixed
       - --enable-decoder=aac_latm
+      - --enable-decoder=ac3
+      - --enable-decoder=eac3
+      - --enable-decoder=dca
+      - --enable-decoder=truehd
+      - --enable-decoder=vorbis
+      - --enable-decoder=opus
       - --enable-decoder=mp3
       - --enable-decoder=mp3adu
       - --enable-decoder=mp3adufloat
@@ -190,6 +201,14 @@ modules:
       - --enable-demuxer=mov
       - --enable-demuxer=ogg
       - --enable-demuxer=matroska
+      - --enable-demuxer=concat
+      - --enable-demuxer=webvtt
+      - --enable-demuxer=srt
+      - --enable-decoder=webvtt
+      - --enable-decoder=ass
+      - --enable-encoder=srt
+      - --enable-encoder=text
+      - --enable-muxer=srt
       - --enable-demuxer=flac
       - --enable-demuxer=wav
       - --enable-demuxer=mpegvideo
@@ -198,10 +217,15 @@ modules:
       - --enable-parser=aac
       - --enable-parser=aac_latm
       - --enable-parser=ac3
+      - --enable-parser=dca
+      - --enable-parser=opus
+      - --enable-parser=vorbis
+      - --enable-parser=truehd
       - --enable-bsf=h264_mp4toannexb
       - --enable-bsf=dump_extradata
       - --enable-bsf=extract_extradata
       - --enable-libx264
+      - --enable-libvpx
       - --enable-v4l2_m2m
       - --enable-libxcb
       - --enable-libmp3lame

@@ -224,6 +224,7 @@ Kirigami.ApplicationWindow {
 
     Connections {
         target: av
+        onPreparingCompatiblePlayback: app.showToast(qsTr("Preparing compatible video…"))
         onCurrentIdChanged: updateStreamInfo()
         onUpdated: rc.asyncUpdate()
         onInitedChanged: {
@@ -242,6 +243,10 @@ Kirigami.ApplicationWindow {
             case AVTransport.E_ServerError:
             case RenderingControl.E_ServerError:
                 app.showToast(qsTr("Device responded with an error"))
+                playlist.resetToBeActive()
+                break
+            case AVTransport.E_PlaybackConversion:
+                app.showToast(qsTr("Could not prepare the video for compatible playback"))
                 playlist.resetToBeActive()
                 break
             case AVTransport.E_InvalidPath:

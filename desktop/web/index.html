@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101817">
+  <title>Jupii · Controle remoto</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/control.js" defer></script>
+</head>
+<body>
+<main>
+  <header><div class="brand">jupii<span>controle remoto</span></div><span id="connection" role="status">Conectando…</span></header>
+  <form id="login" hidden>
+    <h1>Conecte ao seu Jupii</h1>
+    <p>Abra o link de controle remoto nas configurações do aplicativo ou cole a chave de acesso abaixo.</p>
+    <label for="token">Chave de acesso</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <button type="submit">Conectar</button>
+  </form>
+  <div id="controls" hidden>
+    <section aria-labelledby="deviceHeading">
+      <h2 id="deviceHeading">Onde reproduzir</h2>
+      <div class="device-row"><select id="device" aria-label="TV ou dispositivo"><option value="">Selecione um dispositivo</option></select><button id="discover" class="secondary">Buscar</button><button id="reconnect" class="secondary" disabled>Reconectar</button></div>
+      <p id="deviceStatus" role="status" aria-live="polite"></p>
+    </section>
+    <section class="player" aria-labelledby="title">
+      <p class="eyebrow" id="playState">Pronto para reproduzir</p>
+      <h1 id="title">Escolha um vídeo na fila</h1>
+      <p id="playbackStatus" role="status" hidden></p>
+      <progress id="playbackProgress" max="100" aria-label="Progresso da preparação do vídeo" hidden></progress>
+      <div id="mediaDetails" class="media-details" hidden>
+        <p id="mediaName"></p>
+        <p id="mediaCodecs" role="status"></p>
+      </div>
+      <div id="subtitleControls" class="subtitle-controls" hidden>
+        <label for="subtitle">Legenda</label>
+        <select id="subtitle"></select>
+        <p id="subtitleStatus" role="status"></p>
+      </div>
+      <label for="seek" class="sr-only">Posição da reprodução</label>
+      <input id="seek" type="range" min="0" max="1" value="0" disabled>
+      <div class="time"><span id="position">0:00</span><span id="duration">0:00</span></div>
+      <div class="skip"><button id="rewind90" class="secondary" aria-label="Voltar 90 segundos">−90 s</button><button id="rewind10" class="secondary" aria-label="Voltar 10 segundos">−10 s</button><button id="forward10" class="secondary" aria-label="Avançar 10 segundos">+10 s</button><button id="forward90" class="secondary" aria-label="Avançar 90 segundos">+90 s</button></div>
+      <div class="transport"><button id="previous" class="secondary" aria-label="Item anterior">Anterior</button><button id="play" class="primary">Reproduzir</button><button id="next" class="secondary" aria-label="Próximo item">Próximo</button></div>
+      <button id="stop" class="quiet">Parar reprodução</button>
+      <div class="volume"><button id="mute" class="secondary" aria-label="Silenciar áudio">Silenciar</button><button id="volumeDown" class="secondary" aria-label="Diminuir volume em 1%">−</button><label for="volume" class="sr-only">Volume</label><input id="volume" type="range" min="0" max="100" step="1" value="50"><button id="volumeUp" class="secondary" aria-label="Aumentar volume em 1%">+</button><output id="volumeValue" for="volume">50%</output></div>
+    </section>
+    <details class="upload-panel">
+      <summary>Adicionar vídeo</summary>
+      <div class="add-video-options">
+        <form id="upload" aria-labelledby="uploadHeading">
+          <h2 id="uploadHeading">Enviar arquivo</h2>
+          <label for="videoFile">Arquivo de vídeo</label>
+          <input id="videoFile" type="file" accept="video/*,.mkv" required>
+          <button id="uploadButton" type="submit">Enviar vídeo</button>
+          <p id="uploadStatus" role="status"></p>
+        </form>
+        <form id="youtube" aria-labelledby="youtubeHeading">
+          <h2 id="youtubeHeading">Adicionar pelo YouTube</h2>
+          <label for="youtubeLink">Link do vídeo</label>
+          <input id="youtubeLink" type="url" placeholder="https://youtu.be/…" required>
+          <button id="youtubeButton" type="submit" class="secondary">Adicionar à fila</button>
+          <p id="youtubeSubmitStatus" role="status"></p>
+          <progress id="youtubeProgress" max="100" aria-label="Progresso do download" hidden></progress>
+          <p id="youtubeStatus" role="status"></p>
+          <p id="youtubeError" role="alert" hidden></p>
+          <ol id="youtubeQueue" aria-label="Fila de downloads"></ol>
+        </form>
+      </div>
+    </details>
+    <section aria-labelledby="queueHeading"><div class="queue-heading"><h2 id="queueHeading">Fila de reprodução</h2><span id="count">0 itens</span></div><button id="rescanVideoFolder" class="secondary" disabled>Reler pasta de vídeos</button><button id="sortQueue" class="secondary">Ordenar de A a Z</button><p id="empty">A fila está vazia. Adicione vídeos no Jupii ou coloque-os na pasta monitorada.</p><ol id="queue"></ol></section>
+  </div>
+  <button id="restart" class="secondary" type="button" hidden>Reiniciar Jupii</button>
+  <p id="message" role="status" aria-live="polite"></p>
+  <footer>Seu computador e celular devem estar na mesma rede.<br>Mantenha o Jupii aberto no computador.</footer>
+</main>
+</body>
+</html>

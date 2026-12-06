@@ -10,18 +10,26 @@
 #include <qglobal.h>
 
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QMatrix>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkCookie>
 #include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegExp>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <QSize>
+#include <QStandardPaths>
 #include <QTimer>
 #include <algorithm>
 #include <numeric>
@@ -510,7 +518,7 @@ bool ContentServer::getContentMetaItem(const QString &id, const QUrl &url,
     bool audioType = static_cast<Type>(t) ==
                      Type::Type_Music;  // extract audio stream from video
     bool videoType =
-        static_cast<Type>(t) == Type::Type_Video;  // show image as video
+        item->type == Type::Type_Image && static_cast<Type>(t) == Type::Type_Video;
 
     if (audioType && item->flagSet(MetaFlag::Local)) {
         if (!item->audioAvMeta || !QFile::exists(item->audioAvMeta->path)) {
@@ -654,7 +662,7 @@ bool ContentServer::getContentMetaItem(const QString &id, const QUrl &url,
               << "\" ";
     }
 
-    m << ">" << url.toString() << "</res>";
+    m << ">" << url.toString().toHtmlEscaped() << "</res>";
     m << "</item>\n";
 
     return true;
@@ -688,8 +696,206 @@ void ContentServer::registerExternalConnections() const {
         [] { ContentServer::cleanCacheFiles(); }, Qt::QueuedConnection);
 }
 
+static const auto playbackCopyKey = QStringLiteral("playback-copy");
+
+bool ContentServer::prepareLgPlayback(const QString &id, PlaybackCopyPtr &copy,
+                                      const std::function<bool()> &canceled,
+                                      const std::function<void()> &preparing, int subtitle,
+                                      const std::function<void(int)> &progress) {
+    const QUrl sourceUrl{id};
+    const auto type = static_cast<Type>(Utils::typeFromId(sourceUrl));
+    if (!sourceUrl.isLocalFile() ||
+        (type != Type::Type_Unknown && type != Type::Type_Video))
+        return true;
+    const QFileInfo source{sourceUrl.toLocalFile()};
+    if (source.suffix().compare(QStringLiteral("mkv"), Qt::CaseInsensitive) != 0)
+        return true;
+
+    const auto ffprobe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    const auto ffmpegProgram = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (ffprobe.isEmpty() || ffmpegProgram.isEmpty()) return true;
+
+    const auto sourceSize = source.size();
+    const auto sourceModified = source.lastModified();
+    {
+        QMutexLocker lock{&m_playbackCopiesMutex};
+        for (auto it = m_playbackCopies.begin(); it != m_playbackCopies.end();) {
+            auto cached = it.value().lock();
+            if (!cached) {
+                it = m_playbackCopies.erase(it);
+                continue;
+            }
+            if (cached->id == id && cached->subtitle == subtitle &&
+                cached->sourceSize == sourceSize &&
+                cached->sourceModified == sourceModified) {
+                copy = std::move(cached);
+                return true;
+            }
+            ++it;
+        }
+    }
+
+    auto run = [&canceled, &progress](QProcess &process, const QString &program,
+                                      const QStringList &args, int timeoutMs,
+                                      double duration = 0) {
+        if (canceled()) {
+            qWarning() << "LG playback preparation canceled before" << program;
+            return false;
+        }
+        QElapsedTimer timer;
+        timer.start();
+        process.start(program, args);
+        if (!process.waitForStarted()) {
+            qWarning() << program << process.errorString();
+            return false;
+        }
+        QByteArray progressOutput;
+        const auto readProgress = [&] {
+            if (duration <= 0 || !progress) return;
+            progressOutput += process.readAllStandardOutput();
+            int end;
+            while ((end = progressOutput.indexOf('\n')) >= 0) {
+                const auto line = progressOutput.left(end).trimmed();
+                progressOutput.remove(0, end + 1);
+                if (!line.startsWith("out_time_us=")) continue;
+                bool valid = false;
+                const auto micros = line.mid(sizeof("out_time_us=") - 1).toLongLong(&valid);
+                if (valid) progress(qBound(0, static_cast<int>(micros / 1000000.0 / duration * 100), 99));
+            }
+        };
+        while (!process.waitForFinished(200) &&
+               process.state() != QProcess::NotRunning) {
+            readProgress();
+            if (canceled() || (timeoutMs > 0 && timer.elapsed() >= timeoutMs)) {
+                qWarning() << "LG playback preparation canceled or timed out" << program;
+                process.kill();
+                process.waitForFinished();
+                return false;
+            }
+        }
+        readProgress();
+        if (duration > 0 && progress) progress(100);
+        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+            qWarning() << program << process.readAllStandardError();
+            return false;
+        }
+        if (canceled()) qWarning() << "LG playback preparation canceled after" << program;
+        return !canceled();
+    };
+
+    QProcess probe;
+    if (!run(probe, ffprobe,
+             {"-v", "error", "-show_entries", "stream=index,codec_type,codec_name,channels:stream_tags=filename,mimetype:format=duration",
+              "-of", "json", source.absoluteFilePath()}, 10000)) {
+        qWarning() << "LG ffprobe failed";
+        return false;
+    }
+
+    const auto streams = QJsonDocument::fromJson(probe.readAllStandardOutput())
+                             .object();
+    const auto duration = streams.value("format").toObject().value("duration").toDouble();
+    const auto streamList = streams.value("streams");
+    if (!streamList.isArray()) {
+        qWarning() << "LG ffprobe returned no stream list";
+        return false;
+    }
+
+    QStringList subtitleCodecs;
+    QStringList audioCodecs;
+    QStringList maps, excludeFonts;
+    bool selected = subtitle < 0;
+    int subtitleIndex = 0;
+    int audioIndex = 0;
+    for (const auto &stream : streamList.toArray()) {
+        const auto info = stream.toObject();
+        const auto codec = info.value("codec_name").toString();
+        const auto type = info.value("codec_type").toString();
+        if (type == "subtitle") {
+            const int index = info.value("index").toInt();
+            const bool ass = codec == "ass" || codec == "ssa";
+            if (subtitle != AutomaticSubtitle && index != subtitle) {
+                maps << "-map" << QStringLiteral("-0:%1").arg(index);
+                continue;
+            }
+            if (index == subtitle) selected = ass || codec == "subrip";
+            // Matroska stores the plain-text encoder output as SubRip.
+            if (ass)
+                subtitleCodecs << QStringLiteral("-c:s:%1").arg(subtitleIndex) << "text";
+            ++subtitleIndex;
+        } else if (type == "audio") {
+            if (codec == "opus" || codec == "dts") {
+                audioCodecs << QStringLiteral("-c:a:%1").arg(audioIndex) << "aac"
+                            << QStringLiteral("-b:a:%1").arg(audioIndex) << "192k";
+                if (info.value("channels").toInt() > 2)
+                    audioCodecs << QStringLiteral("-ac:a:%1").arg(audioIndex) << "2";
+            }
+            ++audioIndex;
+        } else if (type == "attachment") {
+            const auto tags = info.value("tags").toObject();
+            const auto mime = tags.value("mimetype").toString().toLower();
+            const auto suffix = QFileInfo{tags.value("filename").toString()}.suffix().toLower();
+            // Font attachments can have an unknown codec when tagged as font/ttf.
+            if (codec == "ttf" || codec == "otf" || mime.startsWith("font/") ||
+                suffix == "ttf" || suffix == "otf" || suffix == "ttc")
+                excludeFonts << "-map" << QStringLiteral("-0:%1").arg(info.value("index").toInt());
+        }
+    }
+    if (!selected) {
+        qWarning() << "LG playback subtitle selection is unavailable" << subtitle;
+        return false;
+    }
+    if (subtitle == AutomaticSubtitle && subtitleCodecs.isEmpty() && audioCodecs.isEmpty())
+        return true;
+
+    preparing();
+    if (progress) progress(0);
+    auto directory = std::make_shared<QTemporaryDir>(
+        Utils::pathToCacheFile(QStringLiteral("jupii-lg-XXXXXX")));
+    if (!directory->isValid()) {
+        qWarning() << "LG playback temporary directory is invalid";
+        return false;
+    }
+    const auto path = directory->filePath(QStringLiteral("video.mkv"));
+
+    QProcess ffmpeg;
+    QStringList args{"-nostdin", "-v", "error", "-n", "-copyts", "-i",
+                     source.absoluteFilePath(), "-map", "0"};
+    args << maps;
+    if (subtitle != AutomaticSubtitle || !subtitleCodecs.isEmpty()) args << excludeFonts;
+    if (subtitle >= 0) args << "-disposition:s:0" << "+default";
+    args << "-map_metadata" << "0" << "-map_chapters" << "0" << "-c" << "copy"
+         << subtitleCodecs << audioCodecs << "-avoid_negative_ts" << "disabled"
+         << "-progress" << "pipe:1" << "-nostats" << path;
+    if (!run(ffmpeg, ffmpegProgram, args, 0, duration) || QFileInfo{path}.size() <= 0) {
+        qWarning() << "LG playback ffmpeg failed";
+        return false;
+    }
+
+    const QFileInfo currentSource{source.absoluteFilePath()};
+    if (currentSource.size() != sourceSize || currentSource.lastModified() != sourceModified)
+        return false;
+
+    copy = std::make_shared<PlaybackCopy>(
+        PlaybackCopy{subtitle, id, path, sourceSize, sourceModified, std::move(directory)});
+    QMutexLocker lock{&m_playbackCopiesMutex};
+    m_playbackCopies.insert(QFileInfo{copy->directory->path()}.fileName(), copy);
+    return true;
+}
+
+ContentServer::PlaybackCopyPtr ContentServer::playbackCopyForUrl(
+    const QUrl &url, const QString &id, bool &requested) {
+    const QUrlQuery query{url};
+    requested = query.hasQueryItem(playbackCopyKey);
+    if (!requested) return {};
+    const auto token = query.queryItemValue(playbackCopyKey);
+    QMutexLocker lock{&m_playbackCopiesMutex};
+    auto copy = m_playbackCopies.value(token).lock();
+    return copy && copy->id == id ? copy : nullptr;
+}
+
 bool ContentServer::getContentUrl(const QString &id, QUrl &url, QString &meta,
-                                  const QString &cUrl) {
+                                  const QString &cUrl,
+                                  const PlaybackCopyPtr &copy) {
     if (!Utils::isIdValid(id)) {
         return false;
     }
@@ -737,6 +943,17 @@ bool ContentServer::getContentUrl(const QString &id, QUrl &url, QString &meta,
         return false;
     }
 
+    ItemMeta compatible;
+    if (copy) {
+        QUrlQuery query{url};
+        query.addQueryItem(playbackCopyKey, QFileInfo{copy->directory->path()}.fileName());
+        url.setQuery(query);
+        compatible = *item;
+        compatible.path = copy->path;
+        compatible.size = QFileInfo{copy->path}.size();
+        item = &compatible;
+    }
+
     if (!cUrl.isEmpty() && cUrl == url.toString()) {
         // Optimization: Url is the same as current -> skipping getContentMeta
         return true;
@@ -774,11 +991,13 @@ bool ContentServer::makeUrl(const QString &id, QUrl &url, bool relay) {
 
     auto hash = QString::fromUtf8(encrypt(id.toUtf8()));
 
-    const int safe_hash_size = 800;
+    const int safe_hash_size = relay ? 240 : 800;
     if (hash.size() > safe_hash_size) {
         qWarning()
             << "hash size exceeds safe limit, some clients might have problems";
-        auto truncatedHash = hash.left(safe_hash_size);
+        auto truncatedHash = QString::fromLatin1(
+            QCryptographicHash::hash(hash.toLatin1(), QCryptographicHash::Sha256)
+                .toHex());
         if (!m_fullHashes.contains(truncatedHash)) {
             m_fullHashes.insert(truncatedHash, hash);
             emit fullHashesUpdated();
@@ -1660,9 +1879,23 @@ bool ContentServer::writeMetaUsingTaglib(
     return false;
 }
 
+static int matroskaDuration(const QString &path) {
+    AVFormatContext *format = nullptr;
+    if (avformat_open_input(&format, QFile::encodeName(path).constData(),
+                            av_find_input_format("matroska"), nullptr) < 0)
+        return -1;
+    const auto seconds = format->duration / AV_TIME_BASE;
+    avformat_close_input(&format);
+    return seconds > 0 && seconds <= std::numeric_limits<int>::max()
+               ? static_cast<int>(seconds) : 0;
+}
+
 ContentServer::Type ContentServer::readOtypeFromCachedFile(
     const QString &filename) {
     auto path = QDir{Settings::instance()->getCacheDir()}.filePath(filename);
+
+    if (filename.endsWith(".mkv"))
+        return matroskaDuration(path) < 0 ? Type::Type_Invalid : Type::Type_Video;
 
     Type otype;
     if (!readMetaUsingTaglib(path, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -1761,6 +1994,16 @@ ContentServer::makeItemMetaUsingTaglib(const QUrl &url) {
                 /*otype=*/nullptr, &meta.duration, &meta.bitrate,
                 &meta.sampleRate, &meta.channels)) {
             qWarning() << "cannot read meta with taglib";
+        }
+        if (meta.type == Type::Type_Video) {
+            AVFormatContext *format = nullptr;
+            if (avformat_open_input(&format, QFile::encodeName(meta.path).constData(),
+                                    nullptr, nullptr) == 0) {
+                if (format->duration > 0 && format->duration / AV_TIME_BASE <=
+                                                std::numeric_limits<int>::max())
+                    meta.duration = static_cast<int>(format->duration / AV_TIME_BASE);
+                avformat_close_input(&format);
+            }
         }
     }
 
@@ -2266,6 +2509,7 @@ ContentServer::makeItemMetaUsingYtdlApi(
         return m_metaCache.end();
     }
 
+    const auto requestedUrl = url;
     if (url.host().contains(QLatin1String{"youtube"}, Qt::CaseInsensitive)) {
         QUrlQuery q{url};
         if (q.hasQueryItem(QStringLiteral("v"))) {
@@ -2297,6 +2541,49 @@ ContentServer::makeItemMetaUsingYtdlApi(
     if (track->streamAudioUrl.isEmpty() && meta.type == Type::Type_Music &&
         track->streamUrl.path().endsWith(".m3u8"))
         track->streamAudioUrl = track->streamUrl;
+
+    if (meta.type != Type::Type_Music &&
+        meta.origUrl.scheme() == "https" &&
+        meta.origUrl.host() == "www.youtube.com" && meta.origUrl.path() == "/watch") {
+        const auto folder = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + "/youtube";
+        if (!QDir{}.mkpath(folder)) return m_metaCache.end();
+        const auto id = QString::fromLatin1(QCryptographicHash::hash(
+            meta.origUrl.toEncoded(), QCryptographicHash::Sha256).toHex());
+        const auto cached = QDir{folder}.filePath(id + ".mkv");
+        if (!QFileInfo::exists(cached)) {
+            QTemporaryDir temporary{folder + "/.youtube-XXXXXX"};
+            if (temporary.isValid()) {
+                const auto output = temporary.filePath("video.mkv");
+                QProcess download;
+                download.setStandardOutputFile(QProcess::nullDevice());
+                download.setStandardErrorFile(QProcess::nullDevice());
+                download.start("yt-dlp", {"--force-ipv4", "--ignore-config", "--no-playlist", "--no-progress",
+                    "--socket-timeout", "10", "--retries", "1",
+                    "-f", "bv[vcodec=vp9][height<=1080][fps<=60]+ba[acodec^=mp4a]",
+                    "--merge-output-format", "mkv", "--sponsorblock-remove", "all", "--force-keyframes-at-cuts",
+                    "--postprocessor-args", "ModifyChapters+ffmpeg_o:-c:v libvpx-vp9 -c:a copy -c:s copy -deadline realtime -cpu-used 4",
+                    "--write-subs", "--write-auto-subs",
+                    "--sub-langs", "en", "--sub-format", "srt/vtt", "--convert-subs", "srt", "--embed-subs",
+                    "-o", output, "--", meta.origUrl.toString()});
+                while (!QThread::currentThread()->isInterruptionRequested()) {
+                    if (download.waitForFinished(1000) || download.state() == QProcess::NotRunning)
+                        break;
+                }
+                if (download.state() != QProcess::NotRunning) {
+                    download.kill();
+                    download.waitForFinished();
+                } else if (download.exitStatus() == QProcess::NormalExit && download.exitCode() == 0 &&
+                           matroskaDuration(output) >= 0) {
+                    if (!QFile::rename(output, cached))
+                        qWarning() << "could not save downloaded YouTube video:" << cached;
+                }
+            }
+        }
+        if (matroskaDuration(cached) >= 0)
+            return makeItemMetaUsingCachedFile(requestedUrl, cached, meta);
+        qWarning() << "could not download YouTube video:" << meta.origUrl;
+        return m_metaCache.end();
+    }
 
     auto newUrl = meta.type == Type::Type_Music
                       ? std::move(track->streamAudioUrl)
@@ -2452,6 +2739,13 @@ ContentServer::makeItemMetaUsingCachedFile(const QUrl &url,
     meta.setFlags(MetaFlag::Seek);
     meta.setFlags(MetaFlag::MadeFromCache);
     meta.path = cachedFile;
+
+    if (meta.type == Type::Type_Video && meta.mime == "video/x-matroska") {
+        meta.duration = matroskaDuration(cachedFile);
+        if (meta.duration < 0) return m_metaCache.end();
+        if (meta.title.isEmpty()) meta.title = QFileInfo{cachedFile}.completeBaseName();
+        return m_metaCache.insert(url, meta);
+    }
 
     if (!readMetaUsingTaglib(cachedFile, &meta.title, &meta.artist, &meta.album,
                              &meta.comment, /*recurl=*/nullptr,

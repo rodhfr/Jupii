@@ -29,6 +29,10 @@
 // clang-format off
 //    property-name                   getter                            setter                            setting-key                        type     default-value   restart-required
 #define SETTINGS_PROPERTY_TABLE                                                                                                                                                       \
+    X(lastRenderer,                    getLastRenderer,                   setLastRenderer,                   last_renderer,                    QString, "",             false         ) \
+    X(webControlEnabled,               getWebControlEnabled,             setWebControlEnabled,             web_control_enabled,               bool,    false,          false         ) \
+    X(webControlToken,                 getWebControlToken,               setWebControlToken,               web_control_token,                 QString, "",             false         ) \
+    X(watchedVideoFolder,              getWatchedVideoFolder,            setWatchedVideoFolder,            watched_video_folder,              QString, "",             false         ) \
     X(port,                           getPort,                          setPort,                          port,                              int,     9092,           false         ) \
     X(volStep,                        getVolStep,                       setVolStep,                       volstep,                           int,     5,              false         ) \
     X(lastDir,                        getLastDir,                       setLastDir,                       lastdir,                           QString, "",             false         ) \

@@ -38,7 +38,8 @@ class Service : public QObject,
         E_NotInited,
         E_ServerError,
         E_InvalidPath,
-        E_LostConnection
+        E_LostConnection,
+        E_PlaybackConversion
     };
 
     Q_ENUM(ErrorType)

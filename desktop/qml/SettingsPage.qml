@@ -853,6 +853,75 @@ Kirigami.ScrollablePage {
                 hoverEnabled: true
             }
 
+            RowLayout {
+                Kirigami.FormData.label: qsTr("Watch video folder")
+
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: settings.watchedVideoFolder || qsTr("Disabled")
+                    elide: Text.ElideMiddle
+                }
+                Controls.Button {
+                    text: qsTr("Choose folder")
+                    onClicked: videoFolderDialog.open()
+                }
+                Controls.Button {
+                    text: qsTr("Rescan video folder")
+                    enabled: settings.watchedVideoFolder.length > 0 && directory.inited
+                             && !playlist.busy && !playlist.refreshing
+                    onClicked: playlist.rescanVideoFolder()
+                }
+                Controls.Button {
+                    text: qsTr("Disable")
+                    enabled: settings.watchedVideoFolder.length > 0
+                    onClicked: settings.watchedVideoFolder = ""
+                }
+            }
+
+            Controls.Switch {
+                Kirigami.FormData.label: qsTr("Browser remote control")
+                text: qsTr("Enable control from a phone on the same network")
+                checked: settings.webControlEnabled
+                onToggled: settings.webControlEnabled = checked
+            }
+
+            Controls.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("Keep Jupii open and open one of these links on your phone. The link contains your access key; share it only with people allowed to control playback.")
+                visible: settings.webControlEnabled
+            }
+
+            Repeater {
+                model: webcontrol.urls
+                Controls.TextField {
+                    Layout.fillWidth: true
+                    text: modelData
+                    readOnly: true
+                    selectByMouse: true
+                    Accessible.name: qsTr("Remote control link")
+                }
+            }
+
+            Controls.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: webcontrol.error
+                visible: text.length > 0
+            }
+
+            Controls.Button {
+                text: qsTr("Reset remote access key")
+                visible: settings.webControlEnabled
+                onClicked: webcontrol.resetToken()
+            }
+
+            Controls.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("Automatically add new videos from this folder and its subfolders to the play queue. Queued items remain when monitoring is disabled. Shared queues are visible to devices on your local network.")
+            }
+
             Controls.ComboBox {
                 visible: root.showAdvanced
                 Kirigami.FormData.label: qsTr("Sort items in folder")
@@ -942,6 +1011,16 @@ Kirigami.ScrollablePage {
                 }
             }
         }
+    }
+
+    FileDialog {
+        id: videoFolderDialog
+        title: qsTr("Choose a video folder to watch")
+        selectMultiple: false
+        selectFolder: true
+        selectExisting: true
+        folder: settings.watchedVideoFolder ? utils.pathToUrl(settings.watchedVideoFolder) : shortcuts.movies
+        onAccepted: settings.watchedVideoFolder = utils.urlToPath(fileUrl)
     }
 
     FileDialog {

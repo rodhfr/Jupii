@@ -80,6 +80,7 @@ ApplicationWindow {
 
     Connections {
         target: av
+        onPreparingCompatiblePlayback: notifications.show(qsTr("Preparing compatible video…"))
         onCurrentIdChanged: updateStreamInfo()
         onUpdated: rc.asyncUpdate()
         onInitedChanged: {
@@ -97,6 +98,10 @@ ApplicationWindow {
                 break
             case AVTransport.E_ServerError:
                 notifications.show(qsTr("Device responded with an error"))
+                playlist.resetToBeActive()
+                break
+            case AVTransport.E_PlaybackConversion:
+                notifications.show(qsTr("Could not prepare the video for compatible playback"))
                 playlist.resetToBeActive()
                 break
             case AVTransport.E_InvalidPath:

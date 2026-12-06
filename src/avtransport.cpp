@@ -20,6 +20,7 @@
 #include "contentserver.h"
 #include "devicemodel.h"
 #include "directory.h"
+#include "libupnpp/control/description.hxx"
 #include "playlistmodel.h"
 #include "taskexecutor.h"
 #include "utils.h"
@@ -253,6 +254,11 @@ void AVTransport::changed(const QString& name, const QVariant& _value) {
 UPnPClient::Service* AVTransport::createUpnpService(
     const UPnPClient::UPnPDeviceDesc& ddesc,
     const UPnPClient::UPnPServiceDesc& sdesc) {
+    const auto manufacturer = QString::fromStdString(ddesc.manufacturer).trimmed();
+    const auto name = QString::fromStdString(ddesc.friendlyName).trimmed();
+    m_lgRenderer = manufacturer.compare(QStringLiteral("LG"), Qt::CaseInsensitive) == 0 ||
+                   manufacturer.startsWith(QStringLiteral("LG "), Qt::CaseInsensitive) ||
+                   name.contains(QStringLiteral("LG"), Qt::CaseInsensitive);
     return new UPnPClient::AVTransport(ddesc, sdesc);
 }
 
@@ -264,6 +270,12 @@ void AVTransport::postInit() {
 void AVTransport::reset() {
     qDebug() << "reset";
 
+    {
+        QMutexLocker lock{&m_mtx};
+        ++m_contentRequest;
+        m_playbackCopies.clear();
+        m_pausedUri.clear();
+    }
     m_currentURI.clear();
     m_nextURI.clear();
     m_transportState = Unknown;
@@ -646,7 +658,174 @@ bool AVTransport::ignoreActions() {
     return ignore;
 }
 
+bool AVTransport::isLgRenderer() const {
+    QMutexLocker lock{&m_mtx};
+    return m_lgRenderer;
+}
+
+int AVTransport::subtitleSelection(const QString &id) const {
+    QMutexLocker lock{&m_mtx};
+    return m_subtitleSelections.value(id, ContentServer::AutomaticSubtitle);
+}
+
+bool AVTransport::changeSubtitle(const QString &id, int subtitle) {
+    if (!getInited() || !isLgRenderer() || getCurrentId() != QUrl{id} ||
+        m_switchingSubtitle.exchange(true))
+        return false;
+
+    const QString oldUri = m_currentURI;
+    const auto request = ++m_contentRequest;
+    if (startTask([this, id, subtitle, oldUri, request] {
+            const auto canceled = [this, request, &oldUri] {
+                return request != m_contentRequest || m_currentURI != oldUri;
+            };
+            const auto result = [&]() -> QString {
+                auto cs = ContentServer::instance();
+                ContentServer::PlaybackCopyPtr copy;
+                if (!cs->prepareLgPlayback(id, copy, canceled, [] {}, subtitle))
+                    return canceled() ? "canceled" : "failed";
+
+                ContentServer::PlaybackCopyPtr oldCopy;
+                {
+                    QMutexLocker lock{&m_mtx};
+                    oldCopy = m_playbackCopies.value(oldUri);
+                }
+                QUrl url, originalUrl;
+                QString meta, originalMeta;
+                if (!cs->getContentUrl(id, url, meta, {}, copy) ||
+                    !cs->getContentUrl(id, originalUrl, originalMeta, {}, oldCopy))
+                    return "failed";
+
+                QMutexLocker updateLock{&m_updateMutex};
+                if (canceled() || !getInited()) return "canceled";
+                if (m_currentTrackDuration <= 0 ||
+                    (m_transportState != PausedPlayback && !ignoreActions() && !(m_currentTransportActions & UPnPClient::AVTransport::TPA_Seek))) {
+                    QMutexLocker lock{&m_mtx};
+                    m_subtitleSelections.insert(id, subtitle);
+                    return "deferred";
+                }
+
+                using Transport = UPnPClient::AVTransport;
+                Transport::PositionInfo pi{};
+                Transport::TransportInfo ti{};
+                const auto call = [&](const auto &action) {
+                    QMutexLocker lock{&m_mtx};
+                    auto srv = s();
+                    return m_contentRequest == request && getInited() && srv &&
+                           action(*srv) == 0;
+                };
+                if (!call([&](Transport &srv) { return srv.getPositionInfo(pi); }) ||
+                    !call([&](Transport &srv) { return srv.getTransportInfo(ti); }) ||
+                    canceled() ||
+                    (!pi.trackuri.empty() && QUrl{QString::fromStdString(pi.trackuri)} != QUrl{oldUri}) ||
+                    (ti.tpstate != Transport::Playing && ti.tpstate != Transport::PausedPlayback))
+                    return "canceled";
+
+                const auto remember = [&] {
+                    QMutexLocker lock{&m_mtx};
+                    m_subtitleSelections.insert(id, subtitle);
+                };
+                if (url == QUrl{oldUri}) {
+                    remember();
+                    return "applied";
+                }
+
+                const auto retry = [&](const auto &action) {
+                    for (int attempt = 0; attempt < 6 && m_contentRequest == request; ++attempt) {
+                        if (call(action)) return true;
+                        tsleep(300);
+                    }
+                    return false;
+                };
+                const bool paused = ti.tpstate == Transport::PausedPlayback;
+                if (paused) {
+                    QMutexLocker lock{&m_mtx};
+                    if (m_pausedUri == oldUri)
+                        pi.reltime = std::max(pi.reltime, m_pausedPosition);
+                }
+                blockUriChanged(1500);
+                const auto open = [&](const QString &uri, const QString &metadata) {
+                    return retry([&](Transport &srv) {
+                        return srv.setAVTransportURI(uri.toStdString(), metadata.toStdString());
+                    });
+                };
+                const auto resume = [&] {
+                    tsleep();
+                    if (!retry([](Transport &srv) { return srv.play(); }))
+                        return false;
+                    if (!retry([](Transport &srv) {
+                            Transport::TransportInfo info{};
+                            return srv.getTransportInfo(info) == 0 && info.tpstate == Transport::Playing ? 0 : -1;
+                        }))
+                        return false;
+                    if (pi.reltime > 0) {
+                        const auto seek = [&](Transport &srv) {
+                            return srv.seek(Transport::SEEK_REL_TIME, pi.reltime);
+                        };
+                        const auto reachedPosition = [&] {
+                            return retry([&](Transport &srv) {
+                                Transport::PositionInfo info{};
+                                return srv.getPositionInfo(info) == 0 &&
+                                               info.reltime >= pi.reltime - 1
+                                           ? 0 : -1;
+                            });
+                        };
+                        if ((!retry(seek) || !reachedPosition()) &&
+                            (!retry(seek) || !reachedPosition()))
+                            return false;
+                    }
+                    if (!paused) return true;
+                    if (!retry([](Transport &srv) { return srv.pause(); }))
+                        return false;
+                    return retry([](Transport &srv) {
+                        Transport::TransportInfo info{};
+                        return srv.getTransportInfo(info) == 0 &&
+                                       info.tpstate == Transport::PausedPlayback
+                                   ? 0 : -1;
+                    });
+                };
+
+                if (paused) call([](Transport &srv) { return srv.stop(); });
+                if (open(url.toString(), meta)) {
+                    if (copy) {
+                        QMutexLocker lock{&m_mtx};
+                        m_playbackCopies.insert(url.toString(), copy);
+                    }
+                    if (resume()) {
+                        remember();
+                        if (paused) {
+                            QMutexLocker lock{&m_mtx};
+                            m_pausedUri = url.toString();
+                            m_pausedPosition = pi.reltime;
+                        }
+                        return "applied";
+                    }
+                }
+                if (m_contentRequest != request) return "canceled";
+                if (open(oldUri, originalMeta) && resume()) {
+                    QMutexLocker lock{&m_mtx};
+                    m_playbackCopies.remove(url.toString());
+                    m_subtitleSelections.insert(id, subtitle);
+                    return "deferred";
+                }
+                return "failed";
+            }();
+            m_switchingSubtitle = false;
+            if (result != "canceled") update();
+            if (result == "applied") {
+                QMutexLocker lock{&m_mtx};
+                if (m_contentRequest == request && m_currentURI != oldUri && m_nextURI != oldUri)
+                    m_playbackCopies.remove(oldUri);
+            }
+            emit subtitleChangeFinished(result);
+        }))
+        return true;
+    m_switchingSubtitle = false;
+    return false;
+}
+
 void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
+    if (cid.isEmpty() && m_switchingSubtitle) return;
     qDebug() << "setLocalContent:" << Utils::anonymizedId(cid)
              << Utils::anonymizedId(nid);
 
@@ -661,10 +840,27 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
         return;
     }
 
-    startTask([this, cid, nid]() {
+    const auto request = ++m_contentRequest;
+    const bool hasCurrent = !cid.isEmpty();
+    if (hasCurrent) ++m_pendingCurrentRequests;
+    const auto started = startTask([this, cid, nid, request, hasCurrent]() {
+        const struct PendingCurrentRequest {
+            std::atomic<unsigned> *pending;
+            ~PendingCurrentRequest() {
+                if (pending) --*pending;
+            }
+        } finish{hasCurrent ? &m_pendingCurrentRequests : nullptr};
         auto cs = ContentServer::instance();
+        const auto canceled = [this, request] { return m_contentRequest != request; };
+        bool preparePlayback;
+        {
+            QMutexLocker lock{&m_mtx};
+            if (canceled()) return;
+            preparePlayback = m_lgRenderer;
+        }
+        ContentServer::PlaybackCopyPtr currentCopy, nextCopy;
 
-        bool do_current = !cid.isEmpty();
+        bool do_current = hasCurrent;
         bool do_play = false;
         bool do_next = m_nextURISupported && !nid.isEmpty();
         bool do_clearNext = m_nextURISupported && !do_next;
@@ -672,7 +868,23 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
         QString cmeta, nmeta, s_cURI, s_nURI;
 
         if (do_current) {
-            if (!cs->getContentUrl(cid, cURL, cmeta, m_currentURI)) {
+            if (preparePlayback) {
+                bool preparing = false;
+                const auto ready = cs->prepareLgPlayback(
+                    cid, currentCopy, canceled, [&] {
+                        preparing = true;
+                        emit preparingCompatiblePlayback(cid);
+                    }, subtitleSelection(cid), [this, &cid](int progress) {
+                        emit playbackPreparationProgress(cid, progress);
+                    });
+                if (preparing) emit playbackPreparationFinished(cid, ready && !canceled());
+                if (!ready) {
+                    if (!canceled()) emit error(E_PlaybackConversion);
+                    return;
+                }
+            }
+            if (canceled()) return;
+            if (!cs->getContentUrl(cid, cURL, cmeta, m_currentURI, currentCopy)) {
                 qWarning() << "Cid cannot be converted to URL";
                 emit error(E_InvalidPath);
                 return;
@@ -687,8 +899,22 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
             }
         }
 
+        const bool deferNext = preparePlayback && do_next && (do_current || do_play);
+        if (deferNext) {
+            do_next = false;
+            do_clearNext = true;
+        }
+
+        if (do_next && preparePlayback &&
+            !cs->prepareLgPlayback(nid, nextCopy, canceled, [] {}, subtitleSelection(nid))) {
+            // Retry when this item becomes current so it cannot block the current video.
+            do_next = false;
+            do_clearNext = m_nextURISupported;
+        }
+
+        if (canceled()) return;
         if (do_next) {
-            if (!cs->getContentUrl(nid, nURL, nmeta, m_nextURI)) {
+            if (!cs->getContentUrl(nid, nURL, nmeta, m_nextURI, nextCopy)) {
                 qWarning() << "Nid cannot be converted to URL";
                 emit error(E_InvalidPath);
                 return;
@@ -710,6 +936,10 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
         }
 
         m_updateMutex.lock();
+        if (canceled()) {
+            m_updateMutex.unlock();
+            return;
+        }
 
 #ifdef QT_DEBUG
         qDebug() << "cmeta:" << cmeta;
@@ -720,7 +950,7 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
             {
                 QMutexLocker lock{&m_mtx};
                 auto srv = s();
-                if (!getInited() || !srv) {
+                if (canceled() || !getInited() || !srv) {
                     m_updateMutex.unlock();
                     qWarning() << "AVTransport service is not inited";
                     return;
@@ -746,13 +976,14 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
             {
                 QMutexLocker lock{&m_mtx};
                 auto srv = s();
-                if (!getInited() || !srv) {
+                if (canceled() || !getInited() || !srv) {
                     m_updateMutex.unlock();
                     qWarning() << "AVTransport service is not inited";
                     return;
                 }
                 ret = srv->setNextAVTransportURI(s_nURI.toStdString(),
                                                  nmeta.toStdString());
+                if (ret == 0 && nextCopy) m_playbackCopies.insert(s_nURI, nextCopy);
             }
             if (!handleError(ret)) {
                 qWarning() << "Error response for setNextAVTransportURI()";
@@ -770,7 +1001,7 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
                 {
                     QMutexLocker lock{&m_mtx};
                     auto srv = s();
-                    if (!getInited() || !srv) {
+                    if (canceled() || !getInited() || !srv) {
                         m_updateMutex.unlock();
                         qWarning() << "AVTransport service is not inited";
                         return;
@@ -790,12 +1021,12 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
 
         if (do_current) {
             // Clearing nextURI on next action on last item in the queue
-            if (m_nextURISupported && nid.isEmpty() && m_nextURI == s_cURI) {
+            if (m_nextURISupported && !do_clearNext && nid.isEmpty() && m_nextURI == s_cURI) {
                 qDebug() << "Clearing nextURI";
                 {
                     QMutexLocker lock{&m_mtx};
                     auto srv = s();
-                    if (!getInited() || !srv) {
+                    if (canceled() || !getInited() || !srv) {
                         m_updateMutex.unlock();
                         qWarning() << "AVTransport service is not inited";
                         return;
@@ -817,13 +1048,14 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
             {
                 QMutexLocker lock{&m_mtx};
                 auto srv = s();
-                if (!getInited() || !srv) {
+                if (canceled() || !getInited() || !srv) {
                     m_updateMutex.unlock();
                     qWarning() << "AVTransport service is not inited";
                     return;
                 }
                 ret = srv->setAVTransportURI(s_cURI.toStdString(),
                                              cmeta.toStdString());
+                if (ret == 0 && currentCopy) m_playbackCopies.insert(s_cURI, currentCopy);
             }
             if (!handleError(ret)) {
                 qWarning() << "Error response for setAVTransportURI()";
@@ -842,7 +1074,7 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
             {
                 QMutexLocker lock{&m_mtx};
                 auto srv = s();
-                if (!getInited() || !srv) {
+                if (canceled() || !getInited() || !srv) {
                     m_updateMutex.unlock();
                     qWarning() << "AVTransport service is not inited";
                     return;
@@ -862,7 +1094,7 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
             {
                 QMutexLocker lock{&m_mtx};
                 auto srv = s();
-                if (!getInited() || !srv) {
+                if (canceled() || !getInited() || !srv) {
                     m_updateMutex.unlock();
                     qWarning() << "AVTransport service is not inited";
                     return;
@@ -884,7 +1116,24 @@ void AVTransport::setLocalContent(const QString& cid, const QString& nid) {
         m_updateMutex.unlock();
 
         update();
+        {
+            QMutexLocker lock{&m_mtx};
+            if (canceled()) return;
+            for (auto it = m_playbackCopies.begin(); it != m_playbackCopies.end();) {
+                if (it.key() == m_currentURI || it.key() == m_nextURI ||
+                    it.key() == s_cURI || it.key() == s_nURI)
+                    ++it;
+                else
+                    it = m_playbackCopies.erase(it);
+            }
+        }
+        if (deferNext) {
+            QMetaObject::invokeMethod(this, [this, request, nid] {
+                if (m_contentRequest == request) setLocalContent({}, nid);
+            }, Qt::QueuedConnection);
+        }
     });
+    if (!started && hasCurrent) --m_pendingCurrentRequests;
 }
 
 void AVTransport::setSpeed(int value) {
@@ -948,7 +1197,9 @@ void AVTransport::pause() {
         return;
     }
 
-    startTask([this]() {
+    const auto position = getRelativeTimePosition();
+    const auto uri = m_currentURI;
+    startTask([this, position, uri]() {
         m_updateMutex.lock();
 
         qDebug() << "Calling: pause";
@@ -964,6 +1215,10 @@ void AVTransport::pause() {
             }
 
             ret = srv->pause();
+            if (ret == 0 && m_currentURI == uri) {
+                m_pausedUri = uri;
+                m_pausedPosition = position;
+            }
         }
 
         if (!handleError(ret)) {
@@ -983,6 +1238,7 @@ void AVTransport::pause() {
 }
 
 void AVTransport::stop() {
+    if (m_switchingSubtitle) ++m_contentRequest;
     if (!getInited()) {
         qWarning() << "AVTransport service is not inited";
         return;
@@ -1214,6 +1470,8 @@ void AVTransport::fakeUpdateRelativeTimePosition() {
 }
 
 bool AVTransport::updating() {
+    // A next-item refresh would supersede the current request during preparation.
+    if (m_pendingCurrentRequests != 0) return true;
     bool lock = m_updateMutex.tryLock();
     if (lock) {
         m_updateMutex.unlock();
@@ -1330,6 +1588,10 @@ void AVTransport::updatePositionInfo() {
         }
 
         ret = srv->getPositionInfo(pi);
+        // Some LG renderers report a lower position for a paused stream.
+        if (ret == 0 && m_transportState == PausedPlayback &&
+            m_pausedUri == m_currentURI && !m_pausedUri.isEmpty())
+            pi.reltime = std::max(pi.reltime, m_pausedPosition);
     }
 
     if (!handleError(ret)) {

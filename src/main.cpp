@@ -64,6 +64,7 @@
 #include "notifications.h"
 #include "playlistfilemodel.h"
 #include "playlistmodel.h"
+#include "webcontrol.h"
 #include "qtlogger.hpp"
 #include "radionetmodel.hpp"
 #include "recmodel.h"
@@ -91,7 +92,7 @@
 #include "iconprovider.h"
 #endif
 
-static void exitProgram() {
+static void exitProgram(int status = 0) {
     qDebug() << "exiting";
 
 #ifndef USE_SFOS_HARBOUR
@@ -107,11 +108,44 @@ static void exitProgram() {
 
 #ifdef USE_PY
     // workaround for python thread locking
-    std::quick_exit(0);
+    std::quick_exit(status);
 #else
-    std::exit(0);
+    std::exit(status);
 #endif
 }
+
+#ifdef USE_DESKTOP
+static void restartProgram() {
+    Settings::instance()->sync();
+    if (qEnvironmentVariableIsSet("INVOCATION_ID") &&
+        qEnvironmentVariableIsSet("SYSTEMD_EXEC_PID")) {
+        // The service uses Restart=on-failure.
+        QCoreApplication::exit(75);
+        return;
+    }
+
+    // Wait for the old process to close stdin before opening the new app.
+    QStringList arguments{"-c", "printf 'ready\\n'; read -r restart && cat >/dev/null && exec \"$@\"",
+                          "jupii-restart", QCoreApplication::applicationFilePath()};
+    arguments.append(QCoreApplication::arguments().mid(1));
+    auto program = QStringLiteral("/bin/sh");
+#ifdef USE_FLATPAK
+    arguments.prepend(program);
+    program = QStringLiteral("flatpak-spawn");
+#endif
+    auto *launcher = new QProcess{QCoreApplication::instance()};
+    launcher->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    launcher->start(program, arguments);
+    if (!launcher->waitForReadyRead(3000) || launcher->readLine().trimmed() != "ready") {
+        qWarning() << "unable to relaunch Jupii:" << launcher->errorString();
+        delete launcher;
+        return;
+    }
+    launcher->write("restart\n");
+    launcher->waitForBytesWritten(1000);
+    QCoreApplication::quit();
+}
+#endif
 
 static void signalHandler(int sig) {
     qDebug() << "received signal:" << sig;
@@ -341,6 +375,11 @@ int main(int argc, char** argv) {
     auto* cserver = ContentServer::instance();
     auto* services = Services::instance();
     auto* playlist = PlaylistModel::instance();
+#ifdef USE_DESKTOP
+    WebControl webControl;
+    QObject::connect(&webControl, &WebControl::restartRequested, &app, restartProgram);
+    context->setContextProperty(QStringLiteral("webcontrol"), &webControl);
+#endif
     auto* devmodel = DeviceModel::instance();
     auto* notifications = Notifications::instance();
     auto* conn = ConnectivityDetector::instance();
@@ -378,12 +417,12 @@ int main(int argc, char** argv) {
     view->setSource(SailfishApp::pathTo(QStringLiteral("qml/main.qml")));
     view->show();
     utils->setQmlRootItem(view->rootObject());
-    QGuiApplication::exec();
+    const auto exitStatus = QGuiApplication::exec();
 #else
     engine->load(QUrl{QStringLiteral("qrc:/qml/main.qml")});
-    QGuiApplication::exec();
+    const auto exitStatus = QGuiApplication::exec();
 #endif
     fcloseall();
 
-    exitProgram();
+    exitProgram(exitStatus);
 }

@@ -1,5 +1,5 @@
-set(npupnp_source_url "https://www.lesbonscomptes.com/upmpdcli/downloads/libnpupnp-6.2.1.tar.gz")
-set(npupnp_checksum "1cc1222512d480826d2923cc7b98b7361183a2add8c6b646a7fa32c2f34b32b3")
+set(npupnp_source_url "https://www.lesbonscomptes.com/upmpdcli/downloads/libnpupnp-6.2.3.tar.gz")
+set(npupnp_checksum "563d2a9e4afe603717343dc4667c0b89c6a017008ac6b52262da17a1e4f6bb96")
 
 set(upnpp_source_url "https://www.lesbonscomptes.com/upmpdcli/downloads/libupnpp-0.26.8.tar.gz")
 set(upnpp_checksum "fc7e253b63b21f5638c73f5940c67111ffc93e018e8c7acc4f51333d78616eed")

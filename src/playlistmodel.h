@@ -31,6 +31,7 @@
 #include "itemmodel.h"
 #include "listmodel.h"
 #include "singleton.h"
+#include "videofolderscanner.h"
 
 #ifdef USE_SFOS
 class BackgroundActivity;
@@ -132,7 +133,9 @@ class PlaylistModel : public ListModel, public Singleton<PlaylistModel> {
     Q_INVOKABLE bool remove(const QString &id);
     Q_INVOKABLE bool removeIndex(int index);
     Q_INVOKABLE void moveItemBackByIndex(int index);
+    void sortAlphabetically();
     Q_INVOKABLE void moveItemForwardByIndex(int index);
+    void moveItemByIndex(int from, int to);
     Q_INVOKABLE QString activeId() const;
     QString activeCookie() const;
     Q_INVOKABLE QString nextActiveId() const;
@@ -147,6 +150,7 @@ class PlaylistModel : public ListModel, public Singleton<PlaylistModel> {
     void pause();
     Q_INVOKABLE void togglePlay();
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE bool rescanVideoFolder();
     Q_INVOKABLE void cancelRefresh();
     Q_INVOKABLE void cancelAdd();
     int getActiveItemIndex() const;
@@ -266,6 +270,8 @@ class PlaylistModel : public ListModel, public Singleton<PlaylistModel> {
     QTimer m_updateActiveTimer;
     QTimer m_trackEndedTimer;
     QTimer m_refreshTimer;
+    QTimer m_videoFolderTimer;
+    VideoFolderScanner m_videoFolderScanner;
     QMutex m_refresh_mutex;
     int m_progressValue = 0;
     int m_progressTotal = 0;
@@ -274,6 +280,7 @@ class PlaylistModel : public ListModel, public Singleton<PlaylistModel> {
     int m_selectedCount = 0;
 
     void addWorkerDone();
+    bool scanVideoFolder(bool manual = false);
     void progressUpdate(int value, int total);
     void onItemsAdded();
     void onItemsLoaded();

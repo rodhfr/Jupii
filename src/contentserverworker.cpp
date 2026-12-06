@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
+#include <QFileInfo>
 #include <QStandardPaths>
 #include <QUrlQuery>
 
@@ -417,6 +418,20 @@ void ContentServerWorker::requestHandler(QHttpRequest *req,
     auto *meta = ContentServer::instance()->getMetaForId(*id, false);
     if (!meta) {
         qWarning() << "no meta item found";
+        sendEmptyResponse(resp, 404);
+        return;
+    }
+
+    ContentServer::ItemMeta compatible;
+    bool requestedCopy = false;
+    auto copy = ContentServer::instance()->playbackCopyForUrl(
+        req->url(), id->toString(), requestedCopy);
+    if (copy) {
+        compatible = *meta;
+        compatible.path = copy->path;
+        compatible.size = QFileInfo{copy->path}.size();
+        meta = &compatible;
+    } else if (requestedCopy) {
         sendEmptyResponse(resp, 404);
         return;
     }

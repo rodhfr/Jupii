@@ -1,0 +1,11 @@
+instrucoes para realizar esse todo: antes de entregar cada feature, a partir do todo, crie um plan do que sera feito e depois implemente o plano. Teste no servidor real se a feature esta funcionando conforme o esperado antes de seguir pra proxima. so passe pra proxima quando a anterior estiver funcionando.
+
+
+1) quero botar dois botoes novos pra reorganizar a fila um botao pra subir o video pro topo da fila e um pra descer pro fim
+2) colocar um botao pra resetar o servidor do jupii
+3) pode tirar esse botão? "Converter áudio para AAC" acho que já faz automatico agora né. ficou meio inutil ter esse botao
+4) crie uma api para que atraves de gets e posts eu possa controlar todas as funcionalidades que eu faco na webui. o objetivo disso aqui é eu conectar um outro app que eu tenho pra que ele possa mandar os arquivos e controlar a reproducao pra serem reproduzidos nas tvs e dispositivos dlna que esse app aqui controla. o aplicativo está em ../moeseason/ para vc usar de referência. mas nao altere nada em ../moeseason/ por enquanto é somente para fazer a parte da api que o moeseason vai utilizar.
+5) corrija esse erro e o motivo Though.I.Am.an.Inept.Villainess.S01E01.Though.I.Am.an.Inept.Villainess.1080p.CR.WEB-DL.DUAL.AAC2.0.H.264-VARYG.mkv: Não foi possível preparar o vídeo para a TV. primeiro investigue porque e reproduza o erro. depois descubra uma forma de resolver. na webui tb ta meio bugado o texto saindo do verde.
+6) melhore a interface disso aqui "Adicionar vídeo". E na opcao de enviar video. quand oo video for enviado tem que aparecer com o nome dele do filename. inves de ficar assim a45fd14b732fc4a25040d3d54ce94345efc3bc15f25eb9e9f5967ced8f086b9c.mkv
+
+

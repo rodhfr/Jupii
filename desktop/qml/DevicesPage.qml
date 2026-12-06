@@ -48,6 +48,7 @@ Kirigami.ScrollablePage {
     }
 
     function disconnectDevice() {
+        settings.lastRenderer = ""
         rc.deInit()
         av.deInit()
     }

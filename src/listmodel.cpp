@@ -66,20 +66,9 @@ void ListModel::insertRow(int row, ListItem *item) {
 }
 
 void ListModel::moveRow(int orig, int dest, const QModelIndex &parent) {
-    beginMoveRows(parent, orig, orig, parent, dest);
+    if (!beginMoveRows(parent, orig, orig, parent, dest > orig ? dest + 1 : dest))
+        return;
     m_list.move(orig, dest);
-    endMoveRows();
-}
-
-void ListModel::moveRowBack(int orig, const QModelIndex &parent) {
-    beginMoveRows(parent, orig, orig, parent, orig - 1);
-    m_list.move(orig, orig - 1);
-    endMoveRows();
-}
-
-void ListModel::moveRowForward(int orig, const QModelIndex &parent) {
-    beginMoveRows(parent, orig, orig, parent, orig + 2);
-    m_list.move(orig, orig + 1);
     endMoveRows();
 }
 
