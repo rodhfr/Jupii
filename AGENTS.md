@@ -39,7 +39,8 @@ Se necessário, instale antes as ferramentas com
 Depois de implementar uma funcionalidade, concluir os testes e instalar o
 Flatpak local, faça commit e push das alterações atuais a partir desta estação.
 Em seguida, mantenha a segunda instância na mesma versão: conecte-se por SSH a
-`rodhfr@192.168.1.110`, entre em `/home/rodhfr/Jupii`, execute
+`rodhfr@192.168.1.110`, entre em `/home/rodhfr/Repos/Jupii` (o caminho
+encontrado no servidor), execute
 `git pull --ff-only` na mesma branch publicada, repita a atualização das versões
 fixadas e o build/instalação do Flatpak nesse host e reinicie o serviço de
 usuário com `systemctl --user restart jupii.service`.
